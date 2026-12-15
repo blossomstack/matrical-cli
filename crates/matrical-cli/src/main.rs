@@ -294,13 +294,14 @@ enum Command {
         #[arg(long)]
         video: Option<PathBuf>,
     },
-    /// Remove one piece of content.
+    /// Remove one piece of content, or an empty folder.
     ///
     /// It goes from the list, but it is not erased at once: it stays in storage
     /// for the plan's history window. Without --yes it asks on the terminal first,
-    /// so an unattended run has to pass --yes.
+    /// so an unattended run has to pass --yes. A folder goes only when nothing is
+    /// left in it: remove what is inside first.
     Rm {
-        /// The id that `list` shows, or the item's path.
+        /// The id that `list` shows, or the path of an item or an empty folder.
         id: String,
         /// Go ahead without asking.
         #[arg(long)]
@@ -1093,6 +1094,29 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Rm { id, yes } => {
             let space_id = space(&cli.space, &mut client).await?;
+            if !is_space_id(&id) {
+                let listing = load_listing(&mut client, &space_id).await?;
+                let tree = Tree::new(&listing);
+                if let Found::Folder(folder) = tree.find(&id) {
+                    let path = tree.folder_path(Some(&folder.id));
+                    let (folders, items) = tree.children(Some(&folder.id));
+                    if !folders.is_empty() || !items.is_empty() {
+                        return Err(format!(
+                            "{path}/ is not empty: remove what is in it first (`matrical ls {path}`)"
+                        ));
+                    }
+                    if !yes && !agreed(&format!("{path}/"))? {
+                        println!("Left alone.");
+                        return Ok(());
+                    }
+                    // Never with everything in it: the server refuses a folder
+                    // that filled up meanwhile.
+                    let url = client.url(&["api", "spaces", &space_id, "folders", &folder.id])?;
+                    client.send(Method::DELETE, url, |r| r).await?;
+                    println!("Removed {path}/.");
+                    return Ok(());
+                }
+            }
             let id = item_id(&mut client, &space_id, &id).await?;
             let doc: ContentDoc = client
                 .get(&["api", "spaces", &space_id, "content", &id])
